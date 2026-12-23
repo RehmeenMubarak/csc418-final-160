@@ -1,0 +1,125 @@
+---
+- name: Configure monitoring on the ShopCalc EC2 host
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  vars:
+    scrape_interval: 15s
+    evaluation_interval: 10s
+    app_target: "127.0.0.1:8160"
+    node_target: "127.0.0.1:9100"
+    high_cpu_percent: 60
+    monitor_releases:
+      - name: prometheus
+        version: "3.13.7"
+        sha256: "69b8fa6c5edd912da5f5ad1d8a89520c325cd859a0838b30bf98621e593dac89"
+      - name: node_exporter
+        version: "1.13.1"
+        sha256: "5c00c5234f1ee45900b25539a5a0ab82146a098c15c16a4ec3bc855b597a6477"
+  tasks:
+    - name: Require the x86_64 lab AMI
+      ansible.builtin.assert:
+        that: ansible_facts['architecture'] == 'x86_64'
+
+    - name: Create dedicated service accounts
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        system: true
+        create_home: false
+        shell: /sbin/nologin
+      loop: "{{ monitor_releases }}"
+
+    - name: Create configuration, cache and data directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /opt/shopcalc-monitor, owner: root, mode: "0755" }
+        - { path: /etc/prometheus, owner: root, mode: "0755" }
+        - { path: /var/lib/prometheus, owner: prometheus, mode: "0750" }
+
+    - name: Fetch pinned releases and verify each checksum
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/{{ item.name }}/releases/download/v{{ item.version }}/{{ item.name }}-{{ item.version }}.linux-amd64.tar.gz"
+        dest: "/opt/shopcalc-monitor/{{ item.name }}-{{ item.version }}.tar.gz"
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: "0644"
+        timeout: 90
+      loop: "{{ monitor_releases }}"
+
+    - name: Extract each release once
+      ansible.builtin.unarchive:
+        src: "/opt/shopcalc-monitor/{{ item.name }}-{{ item.version }}.tar.gz"
+        dest: /opt/shopcalc-monitor
+        remote_src: true
+        owner: root
+        group: root
+        creates: "/opt/shopcalc-monitor/{{ item.name }}-{{ item.version }}.linux-amd64/{{ item.name }}"
+      loop: "{{ monitor_releases }}"
+
+    - name: Install command links
+      ansible.builtin.file:
+        path: "/usr/local/bin/{{ item.bin }}"
+        src: "/opt/shopcalc-monitor/{{ monitor_releases[item.idx].name }}-{{ monitor_releases[item.idx].version }}.linux-amd64/{{ item.bin }}"
+        state: link
+      loop:
+        - { bin: prometheus, idx: 0 }
+        - { bin: promtool, idx: 0 }
+        - { bin: node_exporter, idx: 1 }
+
+    - name: Install the node exporter unit
+      ansible.builtin.template:
+        src: node_exporter.service.j2
+        dest: /etc/systemd/system/node_exporter.service
+        mode: "0644"
+      notify: Restart node exporter
+
+    - name: Install the Prometheus unit
+      ansible.builtin.template:
+        src: prometheus.service.j2
+        dest: /etc/systemd/system/prometheus.service
+        mode: "0644"
+      notify: Restart Prometheus
+
+    - name: Validate candidate alert rules before installation
+      ansible.builtin.template:
+        src: alerts.yml.j2
+        dest: /etc/prometheus/alerts.yml
+        mode: "0644"
+        validate: /usr/local/bin/promtool check rules %s
+      notify: Restart Prometheus
+
+    - name: Validate candidate configuration before installation
+      ansible.builtin.template:
+        src: prometheus.yml.j2
+        dest: /etc/prometheus/prometheus.yml
+        mode: "0644"
+        validate: /usr/local/bin/promtool check config %s
+      notify: Restart Prometheus
+
+    - name: Apply notified changes before checking service state
+      ansible.builtin.meta: flush_handlers
+
+    - name: Keep both services enabled and running
+      ansible.builtin.systemd:
+        name: "{{ item.name }}"
+        enabled: true
+        state: started
+      loop: "{{ monitor_releases }}"
+
+  handlers:
+    - name: Restart node exporter
+      ansible.builtin.systemd:
+        name: node_exporter
+        daemon_reload: true
+        state: restarted
+
+    - name: Restart Prometheus
+      ansible.builtin.systemd:
+        name: prometheus
+        daemon_reload: true
+        state: restarted

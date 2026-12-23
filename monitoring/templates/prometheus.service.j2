@@ -1,0 +1,14 @@
+[Unit]
+Description=Prometheus {{ monitor_releases[0].version }}
+After=network.target
+
+[Service]
+User=prometheus
+WorkingDirectory=/var/lib/prometheus
+ExecStart=/usr/local/bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/prometheus --storage.tsdb.retention.time=2d --web.listen-address=0.0.0.0:9090
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

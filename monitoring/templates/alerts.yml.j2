@@ -1,0 +1,17 @@
+groups:
+  - name: shopcalc
+    rules:
+      - alert: AppDown
+        expr: up{job="shopcalc"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The ShopCalc metrics endpoint has been unreachable for one minute."
+      - alert: HighCPU
+        expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{job="node",mode="idle"}[1m]))) > {{ high_cpu_percent }}
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Average CPU usage has exceeded {{ high_cpu_percent }}% for one minute."
